@@ -1,5 +1,0 @@
-discovery-output/
-*.xlsx
-node_modules/
-.env*.local
-.next/
