@@ -67,6 +67,9 @@ export async function getWeekDetail(weekId: string) {
       tiebreakerGuesses: { include: { player: true } },
       tiebreakerConfig: true,
       draftOrder: true,
+      // Only the public on/off flag -- never "teams" (each player's own queue contents), which
+      // is only ever served per-player from app/api/weeks/[weekId]/draft-queue (GET).
+      draftQueues: { select: { playerId: true, autodraftEnabled: true } },
     },
   });
   if (!week) return week;
