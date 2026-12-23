@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { fetcher, postJson } from "@/lib/fetcher";
@@ -33,6 +33,37 @@ export function WeekBoard({
   const [actualValue, setActualValue] = useState("");
   const [windowFrom, setWindowFrom] = useState<string | null>(null);
   const [windowTo, setWindowTo] = useState<string | null>(null);
+  const [addTeamValue, setAddTeamValue] = useState("");
+
+  // My own autodraft queue -- deliberately a separate request (not part of the week payload
+  // everyone polls) so nobody else's browser ever receives another player's queued teams, only
+  // their own. Skipped entirely with no playerId selected (SWR's null-key convention).
+  const { data: myQueue, mutate: mutateMyQueue } = useSWR<{ teams: string[]; autodraftEnabled: boolean }>(
+    playerId ? `/api/weeks/${weekId}/draft-queue?playerId=${playerId}` : null,
+    fetcher
+  );
+
+  // Autodraft only actually runs while some browser has this page open -- each one that does
+  // nudges the server to check "is it a queued, autodraft-on player's turn right now?" and pick
+  // for them if so. Runs regardless of who's "acting as" in this particular browser; it's not
+  // about this device's own player, just keeping the draft moving for whoever's turn comes up.
+  useEffect(() => {
+    if (data?.week?.status !== "drafting") return;
+    let cancelled = false;
+    const tick = () => {
+      postJson(`/api/weeks/${weekId}/autodraft/tick`, {})
+        .then(() => {
+          if (!cancelled) mutate();
+        })
+        .catch(() => {});
+    };
+    tick();
+    const id = setInterval(tick, 4000);
+    return () => {
+      cancelled = true;
+      clearInterval(id);
+    };
+  }, [weekId, data?.week?.status, mutate]);
 
   if (!data) return <p>Loading…</p>;
   const { week, totals, winner } = data;
@@ -69,6 +100,20 @@ export function WeekBoard({
   }
 
   const myGuess = week.tiebreakerGuesses.find((g: any) => g.playerId === playerId);
+
+  function saveMyQueue(teams: string[]) {
+    return run(async () => {
+      await postJson(`/api/weeks/${weekId}/draft-queue`, { playerId, teams }, "PUT");
+      await mutateMyQueue();
+    });
+  }
+
+  function toggleMyAutodraft() {
+    return run(async () => {
+      await postJson(`/api/weeks/${weekId}/draft-queue`, { playerId, autodraftEnabled: !myQueue?.autodraftEnabled }, "PUT");
+      await mutateMyQueue();
+    });
+  }
 
   return (
     <div>
@@ -218,6 +263,105 @@ export function WeekBoard({
               <p className="muted" style={{ marginTop: "0.75rem", fontSize: "0.85rem" }}>
                 Bye this week: {byeTeams.join(", ")}
               </p>
+            )}
+          </div>
+
+          <div className="card">
+            <h3 style={{ marginTop: 0 }}>Autodraft Queue</h3>
+            <p className="muted" style={{ fontSize: "0.85rem", marginTop: "-0.5rem" }}>
+              Can&apos;t be around for the whole draft? Queue up teams in priority order and turn on autodraft --
+              whenever it&apos;s your turn, the site picks the highest team still left on your queue for you (as
+              long as someone has this page open).
+            </p>
+
+            <div style={{ display: "flex", gap: "1rem", flexWrap: "wrap", marginBottom: "0.75rem" }}>
+              {players.map((p) => {
+                const entry = week.draftQueues?.find((q: any) => q.playerId === p.id);
+                return (
+                  <span key={p.id} className={`badge ${entry?.autodraftEnabled ? "covered" : "pending"}`}>
+                    {p.name}: autodraft {entry?.autodraftEnabled ? "on" : "off"}
+                  </span>
+                );
+              })}
+            </div>
+
+            {!playerId ? (
+              <p className="muted">Select your name above to manage your own queue.</p>
+            ) : (
+              <>
+                <button className={myQueue?.autodraftEnabled ? "" : "secondary"} disabled={busy} onClick={toggleMyAutodraft}>
+                  Autodraft: {myQueue?.autodraftEnabled ? "On" : "Off"}
+                </button>
+
+                <ol style={{ paddingLeft: "1.2rem", marginBottom: "0.75rem" }}>
+                  {(myQueue?.teams ?? []).map((team, i) => {
+                    const teams = myQueue?.teams ?? [];
+                    const stillAvailable = pool.includes(team);
+                    return (
+                      <li key={team} style={{ marginBottom: "0.35rem", opacity: stillAvailable ? 1 : 0.5 }}>
+                        <span style={{ textDecoration: stillAvailable ? "none" : "line-through" }}>{team}</span>{" "}
+                        {!stillAvailable && <span className="muted">(already taken)</span>}{" "}
+                        <button
+                          className="secondary"
+                          disabled={busy || i === 0}
+                          onClick={() => {
+                            const next = [...teams];
+                            [next[i - 1], next[i]] = [next[i], next[i - 1]];
+                            saveMyQueue(next);
+                          }}
+                        >
+                          ↑
+                        </button>{" "}
+                        <button
+                          className="secondary"
+                          disabled={busy || i === teams.length - 1}
+                          onClick={() => {
+                            const next = [...teams];
+                            [next[i], next[i + 1]] = [next[i + 1], next[i]];
+                            saveMyQueue(next);
+                          }}
+                        >
+                          ↓
+                        </button>{" "}
+                        <button
+                          className="secondary"
+                          disabled={busy}
+                          onClick={() => saveMyQueue(teams.filter((t) => t !== team))}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    );
+                  })}
+                  {(myQueue?.teams ?? []).length === 0 && (
+                    <p className="muted" style={{ marginLeft: "-1.2rem" }}>
+                      Your queue is empty.
+                    </p>
+                  )}
+                </ol>
+
+                <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                  <select value={addTeamValue} onChange={(e) => setAddTeamValue(e.target.value)}>
+                    <option value="">Add a team…</option>
+                    {pool
+                      .filter((t) => !(myQueue?.teams ?? []).includes(t))
+                      .map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    disabled={busy || !addTeamValue}
+                    onClick={() => {
+                      saveMyQueue([...(myQueue?.teams ?? []), addTeamValue]);
+                      setAddTeamValue("");
+                    }}
+                  >
+                    Add to queue
+                  </button>
+                </div>
+              </>
             )}
           </div>
         </>

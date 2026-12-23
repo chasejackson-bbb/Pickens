@@ -26,6 +26,7 @@ model Player {
   picks             Pick[]
   tiebreakerGuesses TiebreakerGuess[]
   payouts           Payout[]
+  draftQueues       DraftQueue[]
 }
 
 // --- Season / Week structure --------------------------------------------------
@@ -72,6 +73,7 @@ model Week {
   tiebreakerGuesses TiebreakerGuess[]
   tiebreakerConfig  TiebreakerConfig?
   draftOrder        DraftOrder?
+  draftQueues       DraftQueue[]
   payouts           Payout[]
 
   @@unique([seasonId, weekNumber, label])
@@ -166,6 +168,27 @@ model DraftOrder {
   randomizedAt       DateTime?
 
   week Week @relation(fields: [weekId], references: [id])
+}
+
+// One row per (week, player): that player's own autodraft queue for this week's draft, so
+// someone who can't be on a live call to hear "it's your turn" can pre-stage their picks in
+// priority order and let the site take their turn(s) for them. "teams" is a JSON array of team
+// names, most-wanted first -- kept as a per-player row (not folded into DraftOrder) because the
+// queue is each player's own plan, not the shared draft sequence, and its contents are only
+// ever returned to that same player (see app/api/weeks/[weekId]/draft-queue/route.ts) --
+// everyone else only ever sees autodraftEnabled.
+model DraftQueue {
+  id               String   @id @default(cuid())
+  weekId           String
+  playerId         String
+  teams            String   @default("[]") // JSON array of team names, in priority order
+  autodraftEnabled Boolean  @default(false)
+  updatedAt        DateTime @updatedAt
+
+  week   Week   @relation(fields: [weekId], references: [id])
+  player Player @relation(fields: [playerId], references: [id])
+
+  @@unique([weekId, playerId])
 }
 
 // --- Payouts ------------------------------------------------------------------
